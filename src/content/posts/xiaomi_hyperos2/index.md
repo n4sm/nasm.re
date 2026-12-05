@@ -3,7 +3,7 @@ title: "Xiaomi 18 HyperOS - out-of-bounds write in QMI 2/2"
 published: 2026-11-10
 tags: ["linux", "nasm", "pwn", "0day", "poc", "research", "baseband", "kernel", "qmi"]
 category: "research"
-draft: true
+draft: false
 description: Write-up about an out-of-bounds write I found in the QMI device shipped in the Xiaomi 18 which turns out to be a LPE vector as well if you are using the QMI driver.
 ---
 
