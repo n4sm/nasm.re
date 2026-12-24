@@ -1154,7 +1154,6 @@ src->data, src->len)` and `dst->len = (u8)(dst->len + src->len)`, with no
 fragments write through `dbuf+157`, overwriting the `+84` pool free-list link
 and the next slot; repeated same-BSN appends also wrap the `u8` length.
 
-**Decompiled code (renamed).**
 
 ```c
 /* rlc_dbuf_append_unchecked(dst, src) — dbuf: data at +0, len at +4 (u8) */

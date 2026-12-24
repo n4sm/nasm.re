@@ -4,4 +4,6 @@ If you have any questions about what I write on my blog, feel free to DM me on d
 
 - Doing CTF's for [ret2school](https://ret2school.github.io), + pwn / RE / kernel.
 
+I also like philosophy and literature (+ Holderlin, Schelling, Kant, Aristotle, Scotus, Aquinas, Heidegger).
+
 You can contact me at: `kernelresearch[at]proton.me`.
