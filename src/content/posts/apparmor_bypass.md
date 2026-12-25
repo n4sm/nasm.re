@@ -1,6 +1,6 @@
 ---
-title: "[Ubuntu - Apparmor] Bypassing restrict_unprivileged_userns"
-published: 2026-05-03
+title: "[Ubuntu - Apparmor] Bypassing restrict_unprivileged_userns with fork + setns"
+published: 2026-12-25
 tags: ["nasm", "pwn", "linux", "ubuntu", "apparmor"]
 category: "research"
 description: Basically a bypass of restrict_unprivileged_userns and apparmor_restrict_unprivileged_unconfined
@@ -10,7 +10,7 @@ Ubuntu has always been very messy dealing with the user namespace restrictions. 
 
 The first technique is not new at all, it has been discovered by [Qualys researchers](https://blog.qualys.com/vulnerabilities-threat-research/2025/03/27/qualys-tru-discovers-three-bypasses-of-ubuntu-unprivileged-user-namespace-restrictions) first but still works nowadays as long as you can take advantage of certain binaries which have the `userns` policy enabled in their apparmor profile.
 
-The second bypass with `setns` does not need any installed binaries with `users` allowance and is (maybe?) new.
+The second bypass with `setns` does not need any installed binaries with `users` allowance and is (maybe?) new and works even with both `kernel.apparmor_restrict_unprivileged_userns=1` and `kernel.apparmor_restrict_unprivileged_unconfined=1` enabled.
 
 # AppArmor profiles and labels
 
@@ -40,7 +40,9 @@ struct aa_label {
 }
 ```
 
-`/proc/self/attr/current` will print: `crun//&unconfined`. //& is the separator for profile stacking. The permissions are the intersection of both profiles permissions.
+`/proc/self/attr/current` will print: `crun//&unconfined` (stacked label). //& is the separator for profile stacking. The permissions are the intersection of both profiles permissions.
+
+An unconfined profile has basically no specific restrictions.
 
 # userns creation + aa_unprivileged_userns_restricted
 
@@ -169,17 +171,21 @@ hard_coded:
 }
 ```
 
-This is very important, if the profile does not explicitely have `ad->class` (AA_USERNS_CREATE) permission in its profile and that `flags=(unconfined)` and that `aa_unprivileged_userns_restricted` is enabled, a new permission is added to the profile: `unprivileged_userns` and is allowed to return (``unprivileged_userns`` allows `AA_USERNS_CREATE`). `unprivileged_userns` enables `audit deny capability` which restricts the capabilities of the process within the userns.
+If the current profile is the global unconfined profile and has no userns rule, and the process lacks `CAP_SYS_ADMIN` in its current user namespace, `aa_profile_ns_perm()` returns the separate hardcoded `unprivileged_userns` profile (with `perms.allow = request`) instead of the current label. That profile has userns, but also `audit deny capability` and `audit deny change_profile`, so capabilities inside the new user namespace are denied.
 
-Otherwise, a profile which already got the `userns` capability in its profile is allowed to call `AA_USERNS_CREATE` so it simply returns.
+If a profile a `userns` rule in its profile, mediation succeeds and the process keeps its current label (usually flags=(unconfined)) enabling full capabilities in the new namespace.
 
-`unprivileged_userns_restricted` is the sysctl which enforces the unprivileged userns. So the idea of the restriction is to restrict unpriv users to just get a fully priv userns and to restrict this feature to a subset of binaries.
+An unconfined profile without a userns rule goes through the separate `aa_unprivileged_userns_restricted_force` branch instead, so don't generalize this to every flags=(unconfined) profile.
+
+Otherwise, a profile which already got the `userns` capability in its profile is allowed to call `AA_CLASS_NS` so it simply returns.
 
 ## apparmor_restrict_unprivileged_unconfined
 
 `apparmor_restrict_unprivileged_unconfined` is made to mitigate self-directed profile changes with aa-exec but it has been patched so I will not dig this in this blog post.
 
 # Path-based transition
+
+In this discussion we discuss the path-based profile transition technique with LD_PRELOAD. 
 
 As we saw earlier certain binaries have `userns` permission, and some of them are actually executable by users, for example on deepseek made me this small script which finds the binaries with `userns` permission which dynamically linked and non-setuid executables. And I think you already know what I mean by that.
 
@@ -196,7 +202,7 @@ The most important part is here:
 ```c
 if (profile_unconfined(profile)) {
 	/* Search for an attachment matching the NEW executable. */
-	new = find_attach(&bprm->file->f_path, profile->ns,
+	new = find_attach(bprm, profile->ns,
 			  &profile->ns->base.profiles, name, &info);
 
 	if (new)
@@ -222,7 +228,8 @@ To circumvent this we can just:
 - setns(nsfd, CLONE_NEWUSER) in the parent
 - WIN
 
-Because `userns_install` does not call `apparmor_userns_create`, the permissions will be fully granted:
+When we call `setns()` on the opened user namespace fd, `userns_install()` is called. Unlike `create_user_ns()`, this path does not invoke the userns_create LSM hook (`apparmor_userns_create()`), so the transition to unprivileged_userns never happens and our original AppArmor label (unconfined) is preserved.
+
 ```c
 static int userns_install(struct nsset *nsset, struct ns_common *ns)
 {
@@ -242,7 +249,20 @@ static int userns_install(struct nsset *nsset, struct ns_common *ns)
 	if (current->fs->users != 1)
 		return -EINVAL;
 
+	/*
+	 * Joining grants CAP_SYS_CHROOT in @user_ns, which lets a chrooted
+	 * caller leave its chroot. Ask for CAP_SYS_CHROOT in the caller's
+	 * user namespace then, like chroot() does.
+	 */
+	if (current_chrooted() &&
+	    !ns_capable(current_user_ns(), CAP_SYS_CHROOT))
+		return -EPERM;
+
 	if (!ns_capable(user_ns, CAP_SYS_ADMIN))
+		return -EPERM;
+
+	/* Don't hand back CAP_SETFCAP to a root task that gave it up. */
+	if (cred_borrows_setfcap(current_cred(), user_ns))
 		return -EPERM;
 
 	cred = nsset_cred(nsset);
@@ -259,6 +279,8 @@ static int userns_install(struct nsset *nsset, struct ns_common *ns)
 }
 ```
 
+And because we are allowed to overwrite the child's capabilities when he is sitting in a userns, joining the target userns calls `set_cred_user_ns()`, which gives us full capabilities in the target userns while preserving our original AppArmor label (unconfined).
+
 We get the credentials of the target ns without the restrictions applied on its profile!
 
 Example:
@@ -267,11 +289,13 @@ $ sysctl -a 2>/dev/null | grep -E "userns|unconfined"
 kernel.apparmor_restrict_unprivileged_unconfined = 1
 kernel.apparmor_restrict_unprivileged_userns = 1
 kernel.unprivileged_userns_clone = 1
-$ ./run-lpe-userns-bypass.sh /bin/id
-uid=0(root) gid=0(root) groups=0(root),65534(nogroup)
+$ ./scripts/run-lpe-userns-bypass.sh /bin/grep -E '^Cap(Eff|Prm|Bnd)' /proc/self/status
+CapPrm:	000001ffffffffff
+CapEff:	000001ffffffffff
+CapBnd:	000001ffffffffff
 ```
 
-To use this bypass we need `kernel.unprivileged_userns_clone=1` though. Otherwise `unshare(CLONE_NEWUSER)` will fail in the child. Tested on stock Ubuntu 26.
+To use this bypass we need `kernel.unprivileged_userns_clone=1` and `user.max_user_namespaces > 0` though. Otherwise `unshare(CLONE_NEWUSER)` will fail in the child. Tested on stock Ubuntu 26.
 
 # Appendix
 
