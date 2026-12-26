@@ -3,6 +3,7 @@ title: "[Linux - LPE] Linux LPE in qdisc which requires userns"
 published: 2026-12-26
 tags: ["nasm", "pwn", "linux", "ubuntu", "0day"]
 category: "research"
+draft: true
 image: ./linux-lpe/ban.png
 description: Linux LPE 0day which requires `kernel.unprivileged_userns_clone=1` and `user.max_user_namespaces > 0` + userns.
 ---
