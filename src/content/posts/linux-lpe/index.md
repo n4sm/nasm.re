@@ -411,3 +411,11 @@ sshd:!*:20811::::::
 # How portable is it?
 
 Well, I tested it on many configurations and operating systems. The current exploit works on NixOs and Ubuntu 26.04. The only worth noting point is that I had to find an [AppArmor bypass](https://nasm.re/posts/apparmor_bypass/) to achieve LPE on a stock configuration.
+
+The bug was introduced in 2009:
+```
+6ec1c69a8f6492fd25722f4762721921da074c12
+net_sched: add classful multiqueue dummy scheduler
+Author: Patrick McHardy <kaber@trash.net>
+Committed: 2009-09-06
+```
