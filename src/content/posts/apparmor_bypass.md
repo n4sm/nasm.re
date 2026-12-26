@@ -172,13 +172,9 @@ hard_coded:
 }
 ```
 
-If the current profile is the global unconfined profile and has no userns rule, and the process lacks `CAP_SYS_ADMIN` in its current user namespace, `aa_profile_ns_perm()` returns the separate hardcoded `unprivileged_userns` profile (with `perms.allow = request`) instead of the current label. That profile has userns, but also `audit deny capability` and `audit deny change_profile`, so capabilities inside the new user namespace are denied.
+If the current profile is the global unconfined profile and has no userns rule, and the process lacks `CAP_SYS_ADMIN` in its current user namespace + `kernel.apparmor_restrict_unprivileged_userns=1` is enabled, `aa_profile_ns_perm()` returns the separate hardcoded `unprivileged_userns` profile (with `perms.allow = request`) instead of the current label. That profile has userns, but also `audit deny capability` and `audit deny change_profile`, so capabilities inside the new user namespace are denied.
 
 If a profile a `userns` rule in its profile, mediation succeeds and the process keeps its current label (usually flags=(unconfined)) enabling full capabilities in the new namespace.
-
-An unconfined profile without a userns rule goes through the separate `aa_unprivileged_userns_restricted_force` branch instead, so don't generalize this to every flags=(unconfined) profile.
-
-Otherwise, a profile which already got the `userns` capability in its profile is allowed to call `AA_CLASS_NS` so it simply returns.
 
 ## apparmor_restrict_unprivileged_unconfined
 
