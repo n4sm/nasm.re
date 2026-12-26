@@ -3,6 +3,7 @@ title: "[Ubuntu - Apparmor] Bypassing restrict_unprivileged_userns with fork + s
 published: 2026-12-25
 tags: ["nasm", "pwn", "linux", "ubuntu", "apparmor"]
 category: "research"
+image: ./apparmor.jpg
 description: Basically a bypass of restrict_unprivileged_userns and apparmor_restrict_unprivileged_unconfined
 ---
 
