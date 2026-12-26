@@ -207,6 +207,65 @@ During `__dev_xmit_skb(X')`, the kernel holds `qdisc_lock(X')`(the `txq0` lock) 
 Concurrently, we can run `RTM_DELTCLASS` on Z 3:1, it will reach `drr_delete_class(Z, 3:1)` and `sch_tree_lock(Z)`. Because `Z->dev_queue` still points at `txq1`, this takes the `txq1` lock rather than `txq0` lock. The class deletion therefore run concurrently on different CPUs without excluding each other. -->
 
 
+# Patch
+
+The patch is very straightforward: it rejects grafting an existing qdisc if its `dev_queue` differs from the queue selected by its new parent:
+
+```diff
+diff --git a/net/sched/sch_api.c b/net/sched/sch_api.c
+index c3ea91560b90..e73ecdbd80af 100644
+--- a/net/sched/sch_api.c
++++ b/net/sched/sch_api.c
+@@ -1669,6 +1669,17 @@ static bool req_change(struct nlmsghdr *n)
+ 		!(n->nlmsg_flags & NLM_F_EXCL));
+ }
+ 
++static struct netdev_queue *qdisc_select_dev_queue(struct net_device *dev,
++						   struct Qdisc *p,
++						   struct tcmsg *tcm)
++{
++	if (p && p->ops->cl_ops && p->ops->cl_ops->select_queue)
++		return p->ops->cl_ops->select_queue(p, tcm);
++	if (p)
++		return p->dev_queue;
++	return netdev_get_tx_queue(dev, 0);
++}
++
+ static int __tc_modify_qdisc(struct sk_buff *skb, struct nlmsghdr *n,
+ 			     struct netlink_ext_ack *extack,
+ 			     struct net_device *dev,
+@@ -1749,6 +1760,11 @@ static int __tc_modify_qdisc(struct sk_buff *skb, struct nlmsghdr *n,
+ 					NL_SET_ERR_MSG(extack, "Ingress cannot graft directly");
+ 					return -EINVAL;
+ 				}
++				if (q->dev_queue != qdisc_select_dev_queue(dev, p, tcm)) {
++					NL_SET_ERR_MSG(extack,
++						       "Cannot graft existing qdisc to another TX queue");
++					return -EINVAL;
++				}
+ 				qdisc_refcount_inc(q);
+ 				goto graft;
+ 			} else {
+@@ -1832,16 +1848,7 @@ static int __tc_modify_qdisc(struct sk_buff *skb, struct nlmsghdr *n,
+ 			err = -ENOENT;
+ 		}
+ 	} else {
+-		struct netdev_queue *dev_queue;
+-
+-		if (p && p->ops->cl_ops && p->ops->cl_ops->select_queue)
+-			dev_queue = p->ops->cl_ops->select_queue(p, tcm);
+-		else if (p)
+-			dev_queue = p->dev_queue;
+-		else
+-			dev_queue = netdev_get_tx_queue(dev, 0);
+-
+-		q = qdisc_create(dev, dev_queue, p,
++		q = qdisc_create(dev, qdisc_select_dev_queue(dev, p, tcm), p,
+ 				 tcm->tcm_parent, tcm->tcm_handle,
+ 				 tca, &err, extack);
+ 	}
+```
+
 # Exploitation
 
 I finished explaining the rca. I will mention the main exploitation steps but this is actually quite long and I tried to make the exploit as portable as possible so I will not dig into everything, you can refer to the exploit code directly.
@@ -419,3 +478,5 @@ net_sched: add classful multiqueue dummy scheduler
 Author: Patrick McHardy <kaber@trash.net>
 Committed: 2009-09-06
 ```
+
+The linux net-dev maintainer told me to disclose the bug publicly so I sent [this patch](https://lore.kernel.org/all/7A-L0Vts7lD_c6_kIqAQGoW8RGKzQuxep8SUXWWuK09qoRSjTYP5xUEJ1MXu4r2g5pjlQlepGd_voPVshvTt4YrIlkDbPXfRDnI679Hiw5s=@proton.me/).
