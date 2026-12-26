@@ -178,7 +178,7 @@ If a profile a `userns` rule in its profile, mediation succeeds and the process 
 
 ## apparmor_restrict_unprivileged_unconfined
 
-`apparmor_restrict_unprivileged_unconfined` is made to mitigate self-directed profile changes with aa-exec but it has been patched so I will not dig this in this blog post.
+`apparmor_restrict_unprivileged_unconfined` is made to mitigate self-directed profile changes with `aa-exec` but it has been patched so I will not dig this in this blog post.
 
 # Path-based transition
 
