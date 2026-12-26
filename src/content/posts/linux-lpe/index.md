@@ -134,22 +134,10 @@ At this point it looks like this:
                                   +-- Z = drr 3:  refcnt 1-17
 
   RTM_DELQDISC(30:2, 2:)
-      |
-      v
-  mq_graft(30:2, NULL) detaches X from txq1
-      |
-      v
-  qdisc_put(X): X->refcnt 1 -> 0
-      |
-      v
-  __qdisc_destroy(X)
-      - qdisc_hash_del(X) removes handle 2:
-      - drr_destroy_qdisc(X)
           - drr_destroy_class(X, class 2:1)
               - qdisc_put(Z)
                   Z->refcnt is still > 0 because of our retention
-      |
-      v
+
   AFTER:
     mq 30:
       +-- 30:1 (txq0) -> default
