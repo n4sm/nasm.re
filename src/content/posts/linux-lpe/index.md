@@ -1,6 +1,6 @@
 ---
 title: "[Linux - LPE] Linux universal LPE in qdisc"
-published: 1337-12-26
+published: 2026-12-26
 tags: ["nasm", "pwn", "linux", "ubuntu", "0day"]
 category: "research"
 image: ./linux-lpe/ban.png
