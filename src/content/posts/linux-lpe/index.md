@@ -1,5 +1,5 @@
 ---
-title: "[Linux - LPE] Linux LPE in qdisc which requires userns"
+title: "[Linux - LPE] Linux universal LPE in qdisc"
 published: 1337-12-26
 tags: ["nasm", "pwn", "linux", "ubuntu", "0day"]
 category: "research"
