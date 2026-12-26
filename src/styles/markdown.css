@@ -180,6 +180,7 @@ html:not(.dark) .custom-md pre:has(> code),
 html:not(.dark) .custom-md pre > code,
 html:not(.dark) .custom-md pre > code.hljs {
     background: var(--codeblock-bg);
+    color: #383a42;
 }
 
 html:not(.dark) .custom-md .hljs {
