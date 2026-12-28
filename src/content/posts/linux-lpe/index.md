@@ -280,7 +280,7 @@ X' = drr 2: (on txq0)
 W = drr 4: (on wtxtx)
 ```
 
-What we want to achieve now is to free 3:1 and to reclaim it by creating the leaf 4:1 on `wtxtx` (the SLUB is obv LIFO, `SLAB_FREELIST_RANDOM` on randomizes the freelist order at slab creation and on the recent versions the main sheaf is basically a stack). But to be able to trigger the double-free, we need to send on packet to both 3:1 and 4:1. To do so the first step is to make Z reference the list of enqueued skb of 3:1 while 3:1 is being freed so when we reclaim 3:1 qdisc with 4:1 Z will reference the same active list as W: 
+What we want to achieve now is to free 3:1 and to reclaim it by creating the leaf 4:1 on `wtxtx` (the SLUB is obv LIFO, `SLAB_FREELIST_RANDOM` on randomizes the freelist order at slab creation and on the recent versions the main sheaf is basically a stack). But to be able to trigger the double-free, we need to just need to send a packet to 4:1 and if we can make Z reference W active list a dequeue on Z and W at the same time will grand a perfect double-free. To do so the first step is to make Z reference the list of enqueued skb of 3:1 while 3:1 is being freed so when we reclaim 3:1 qdisc with 4:1 Z will reference the same active list as W: 
 
 ```
 txq0 datapath (X' lock)                     delete thread (txq1 lock)
