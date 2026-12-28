@@ -23,7 +23,7 @@ import { remarkReadingTime } from "./src/plugins/remark-reading-time.mjs";
 
 // https://astro.build/config
 export default defineConfig({
-	site: "https://nasn.re/",
+	site: "https://nasm.re/",
 	trailingSlash: "always",
 	integrations: [
 		swup({
