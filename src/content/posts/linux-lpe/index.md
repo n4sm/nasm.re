@@ -9,14 +9,14 @@ description: Linux LPE 0day which requires `kernel.unprivileged_userns_clone=1` 
 
 Credits for the art: [XilmO@夕末](https://www.pixiv.net/en/artworks/144475675).
 
-Short write-up about a Linux LPE. Requirements:
+Short write-up about a Linux LPE. Affects Linux from `3.8` to `upstream` (as of Dec. 28). Requirements:
 - `kernel.unprivileged_userns_clone=1`
 - `user.max_user_namespaces > 0`
 - `CONFIG_USER_NS` compiled in
 
 Works on any distro so far.
 
-# RCA
+# Root-cause analysis
 
 I assume you are already familiar with qdisc. In qdisc you can attach childs to Qdisc objects such as:
 ```
@@ -268,55 +268,68 @@ index c3ea91560b90..e73ecdbd80af 100644
 
 # Exploitation
 
-I finished explaining the rca. I will mention the main exploitation steps but this is actually quite long and I tried to make the exploit as portable as possible so I will not dig into everything, you can refer to the exploit code directly.
-
-## Getting stale active list in W's class
+I finished explaining the root-cause analysis. I will mention the main exploitation steps but this is actually quite long and I tried to make the exploit as portable as possible so I will not dig into everything, you can refer to the [exploit code](https://github.com/n4sm/CVEs/tree/master/linux-lpe/src) directly. The primitive I am using is a double-free on the page linked to a udp frag packet we send on both 3:1 and 4:1, which ends up being freed twice and reclaimed by PTEs.
 
 Let's create the W qdisc on another veth device such as:
 ```
 X' = drr 2: (on txq0)
   +-- class 2:1
         +-- Z = drr 3:
-              clhash:
-                3:1 -> [drr_class A]  (kmalloc-128)
-              active list:
-                Z->active.next -> &A.alist
-                Z->active.prev -> &A.alist
+              class 2:1
 
 W = drr 4: (on wtxtx)
-  no class 4:1 yet
 ```
 
-We can remove class 3:1 concurrently and right after create W class 4:1:
+What we want to achieve now is to free 3:1 and to reclaim it by creating the leaf 4:1 on `wtxtx` (the SLUB is obv LIFO, `SLAB_FREELIST_RANDOM` on randomizes the freelist order at slab creation and on the recent versions the main sheaf is basically a stack). But to be able to trigger the double-free, we need to send on packet to both 3:1 and 4:1. To do so the first step is to make Z reference the list of enqueued skb of 3:1 while 3:1 is being freed so when we reclaim 3:1 qdisc with 4:1 Z will reference the same active list as W: 
 
 ```
-delete thread (holds txq1 lock)             txq0 datapath (holds X' lock)
----------------------------------           ---------------------------------
-drr_delete_class(Z, 3:1)
-  -> drr_qlen_notify(Z, 3:1)
-       list_del_init(3:1->alist)
-qdisc_class_hash_remove(Z, 3:1)
-                                            drr_enqueue(Z, skb) using old 3:1:
-                                              if (!cl_is_active(3:1))
-                                                list_add_tail(&3:1->alist,
-                                                              Z->active)
-sch_tree_unlock(Z)
-kfree(3:1)
+txq0 datapath (X' lock)                     delete thread (txq1 lock)
+--------------------------------            ---------------------------------
+drr_enqueue(Z, skb):
+  cl = drr_classify(Z, 3:1)
+      -> finds class in Z->clhash   [1]
+      // holds pointer to cl...
 
+                                            drr_delete_class(Z, 3:1):
+                                              drr_qlen_notify()
+                                                list_del_init(&cl->alist) [2]
+                                              qdisc_class_hash_remove(3:1)[3]
+                                              sch_tree_unlock(Z)
+
+                                              drr_destroy_class(Z, cl):
+                                                qdisc_put(child_5:)        [4]
+                                                  // slow 15k-leaf teardown
+  if (!cl_is_active(cl))
+    list_add_tail(&cl->alist,
+                  &Z->active)              [5]
+                                              kfree(cl)                    [6]
 immediately create W class 4:1:
     kmalloc-128 reuses the freed Z 3:1 class slot                   
 ```
 
-But actually to achieve this race we need to make qdisc busy to avoid the dequeue to happen too early so to control the race we can implement the following mechanisms:
+The requirements for the race are:
+- The enqueue thread needs to find cl first ([1] < [2])
+- 3:1 freelist does not get reset before we set it to `Z->active` ([5] > [2])
+- The list should be corrupted by a free context when we init `Z->active` ([5] < [6])
+
+To delay the free and to make sure that [5] > [2] we can alloc tons of leafs on 3:1 so the teardown will take very long:
+```
+class 3:1
+  └── child qdisc 5:
+        ├── class 5:1451
+        └── 15k filler classes 5:XX
+```
+
+If 3:1 is not active anymore (`qdisc_class_hash_remove` fired already), `drr_enqueue` sets `Z->active` to `&3:1->alist`. It means that during the next `qdisc_run` `Z->active` will be flushed and the pending skbs will be processed. So after this race ends we need to avoid `txq0` to flush its packets before Z reclaims 3:1.
+
+To do so we can send GSO frames on cpu2 and cpu0 which will make txq0 busy (delaying qdisc_run to run) until W finishes the setup.
 ```
 CPU2:  [ runner GSO on X' guard 2:2 ................. long send ]
 CPU0:      +100us [ 8 GSO frames queued on X' guard 2:2 ]
-CPU3:                    +6300us [ small pkts on Z class 3:1 flood ... ]
-CPU1:               +6200us [ DEL Z 3:1 / NEW W 4:1 ]  (during long runner)
+CPU3:                    +6300us [ small pkt on Z class 3:1 (enqueue) ... ]
+CPU1:               +6200us [ DEL Z 3:1 / NEW W 4:1 ]
 ```
-
-- In Z 3:1 we init a lot of leafs to delay the free and target the exact time window.
-- If we do nothing else, qdisc will dequeue the packets immediatly and we won't be able to reclaim it again with W so we need to delay the dequeues, to do so we make tx0 busy by sending gso packets on X 2:2. These guard keeps `X'->running == true`, so target packets enqueued through 2:1 -> Z call `qdisc_run(X')`, see `X'->running`, and skip dequeue. That lets Z accumulate packets and keeps `drr_enqueue(Z)` going while the delete runs.
+These guard keeps `X'->running == true`, so target packets enqueued through 2:1 -> Z call `qdisc_run(X')`, see `X'->running`, and skip dequeue. That lets Z accumulate packets and keeps `drr_enqueue(Z)` going while the delete/reclaim runs.
 
 Achieving this allows us to reference the same class through two different qdisc objects:
 ```
@@ -325,14 +338,11 @@ Z dequeue ---> Z.active ---> [ W class 4:1 ] ---> pfifo_fast 7:
                                                         |
                                                         v
                                            same skb dequeued/freed twice
-                                                        |
-                                                        v
-                                           extra put_page() on target page
 ```
 
 Well, after getting this page-level double-free primitive it is pretty simple. 
 
-Well there is a last step, we need to actually trigger the dequeue at the same time. To do so we should just extend the gso packets we send to delay the qdisc_run on tx0.
+Well there is a last step, we need to actually trigger the dequeue at the same time. To do so we should just extend the gso packets we send to delay the `qdisc_run` on tx0. Then we can check the exact timing of the start of the W's draning through `read_tclass_stats`. Then we send right away a packet `SO_PRIORITY=3:1` to tx0 (3:1 does not exist anymore), but the failure flushes Z.active (`pfifo_fast 7`) resulting on a perfect race:
 
 And to trigger the dequeue on W we cannot rely on `SO_PRIORITY` anymore because we will send UDP frag packets and linux overwrites the priority for such packets:
 ```c
@@ -343,41 +353,11 @@ if (READ_ONCE(net->ipv4.sysctl_ip_fwd_update_priority))
 
 So we need to send the frag packets from another namespace to the W's veth interface. We should send UDP packets because there is no setup they will just be delivered. To run the dequeue we should be careful because of the timing, both Z and W should dequeue together.
 
-For the W/Z race we use a guard class 4:2 on W: guard GSO packets are queued ahead of the target UDP packets in class 4:1. W drains class 4:2 first, delaying when it starts draining class 4:1 and giving us a window to queue the UDP skbs on 4:1.
+For the W/Z race we use a guard class 4:2 on W: guard GSO packets are queued ahead of the target UDP packets in class 4:1. W drains class 4:2 first, delaying when it starts draining class 4:1 and giving us a window to queue enough UDP skbs on 4:1 without them being directly dequeued.
 
-We can check the exact timing of the start of the W's draning through `read_tclass_stats`. Then we send right away a packet `SO_PRIORITY=3:1` to tx0 (3:1 does not exist anymore), but the failure flushes Z.active (`pfifo_fast 7`) resulting on a perfect race:
+To properly abuse the double-free primitive we should `tee` pipe pages into the udp packets so we can get a clean page UAF. After the double-free the refcount of the page goes to zero and are still referenced by our pipes (which bypasses `CONFIG_INIT_ON_FREE_DEFAULT_ON` and `CONFIG_DEBUG_VM`).
 
-```
-1. W class 4:2 guard frames start draining
-   -> frag_sender is released
-   -> UDP skbs with target pipe pages are queued into W class 4:1 -> pfifo_fast 7:
-
-   W class 4:2: [guard GSO draining...]
-   W class 4:1: [UDP skb][UDP skb]...[UDP skb]
-
-2. W finishes guard class 4:2 and starts draining class 4:1
-   -> W removes/dequeues UDP skbs from pfifo_fast 7:
-
-3. tail_watch sees W class 4:1 qlen drop to <= trig_qlen (~1/3 left)
-   -> sets trigger go
-
-4. x_trigger_thread sends raw packets (SO_PRIORITY=3:1) on dnrtx
-   -> X' class 2:1 -> child Z
-   -> Z drops the trigger packet (class 3:1 gone)
-   -> but X' qdisc_run(X') runs
-   -> drr_dequeue(X') -> drr_dequeue(Z)
-   -> Z.active stale points to W class 4:1
-   -> Z ALSO dequeues from pfifo_fast 7: at the same time W is draining it
-
-5. W dequeue + Z dequeue hit the same UDP skb in pfifo_fast 7:
-   -> double-free
-```
-
-And finally to properly abuse the double-free primitive we should `tee` pipe pages into the udp packets so we can get a clean page UAF.
-
-This will give us a page-level UAF after the dequeue accessible through pipe.
-
-Well, once we got this primitive the best is just to use [Dirty Pageflags](https://nasm.re/posts/cve-2026-64582/), to add a backdoor root user in `/etc/password` and privesc.
+This will give us a page-level UAF we can weaponize by using [Dirty Pageflags](https://nasm.re/posts/cve-2026-64582/) to add a backdoor root user in `/etc/password` and privesc.
 
 Which gives:
 ```
