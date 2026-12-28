@@ -12,9 +12,9 @@ Credits for the art: [XilmO@夕末](https://www.pixiv.net/en/artworks/144475675)
 Short write-up about a Linux LPE. Affects Linux from `3.8` to `upstream` (as of Dec. 28). Requirements:
 - `kernel.unprivileged_userns_clone=1`
 - `user.max_user_namespaces > 0`
-- `CONFIG_USER_NS` compiled in
+- `CONFIG_USER_NS` and `CONFIG_NET_SCH_DRR` compiled in
 
-Works on any distro so far.
+Works on ~any distro~ so far. Does not work on default AlmaLinux / RHEL because they lack `CONFIG_NET_SCH_DRR`.
 
 # Root-cause analysis
 
